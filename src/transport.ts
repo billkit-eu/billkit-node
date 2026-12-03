@@ -84,6 +84,13 @@ export interface TransportRequest {
    * hierarchy behaves identically.
    */
   responseType?: "json" | "binary" | "stream";
+  /**
+   * With `"stream"`: the media type a 2xx must declare. A 2xx of any other
+   * type is read to its end (still under the attempt's timeout) and thrown
+   * as an {@link APIError}: it is a captive portal or a wrong `baseUrl`
+   * answering in the API's place, not a stream that merely ended.
+   */
+  streamContentType?: string | undefined;
 }
 
 export interface TransportConfig {
@@ -464,6 +471,24 @@ export class Transport {
     this.fetchFn = fetchFn.bind(globalThis);
   }
 
+  /**
+   * What a long-lived call (the event stream) needs beyond `request`: the
+   * logger, the retry policy as this call's options adjust it, and the
+   * query-free URL to log. Internal.
+   */
+  streamContext(
+    path: string,
+    options?: RequestOptions,
+  ): { logger: BillKitLogger; policy: RetryPolicy; loggedUrl: string } {
+    const maxRetries = nonNegativeInteger(options?.maxRetries, "maxRetries");
+    return {
+      logger: this.logger,
+      policy:
+        maxRetries === undefined ? this.retryPolicy : { ...this.retryPolicy, maxAttempts: maxRetries + 1 },
+      loggedUrl: logSafeUrl(this.baseUrl, path),
+    };
+  }
+
   async request<T>(req: TransportRequest): Promise<T> {
     const options = req.options ?? {};
     const extraHeaders = checkExtraHeaders(options.headers);
@@ -504,6 +529,7 @@ export class Transport {
 
       let response: Response;
       let read: ReadBody;
+      let wrongType = false;
       try {
         // `body` is only set when present so a GET goes out without one.
         // Some hosts (Cloudflare Workers' outgoing fetch) refuse
@@ -518,8 +544,15 @@ export class Transport {
         if (responseType !== "binary") init.redirect = "manual";
         if (body !== undefined) init.body = body;
         response = await this.fetchFn(url, init);
-        if (responseType === "stream" && response.ok) clearTimeout(handle);
-        read = await readBody(response, responseType);
+        wrongType =
+          responseType === "stream" &&
+          response.ok &&
+          req.streamContentType !== undefined &&
+          !(response.headers.get("content-type") ?? "")
+            .toLowerCase()
+            .startsWith(req.streamContentType);
+        if (responseType === "stream" && response.ok && !wrongType) clearTimeout(handle);
+        read = await readBody(response, wrongType ? "json" : responseType);
       } catch (err) {
         clearTimeout(handle);
         if (userSignal?.aborted) throw abortReason(userSignal);
@@ -549,6 +582,19 @@ export class Transport {
       });
 
       if (response.ok) {
+        if (wrongType) {
+          throw new APIError(
+            `BillKit: expected ${req.streamContentType} but the response was ` +
+              `${response.headers.get("content-type") || "untyped"} (HTTP ${response.status}). ` +
+              "Check that `baseUrl` points at the API.",
+            {
+              statusCode: response.status,
+              requestId,
+              rawBody: read.json ? read.parsed : read.text,
+              headers: response.headers,
+            },
+          );
+        }
         if (responseType === "stream") {
           return mapStreamErrors(read.stream as ReadableStream<Uint8Array>, userSignal) as T;
         }

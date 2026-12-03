@@ -853,6 +853,19 @@ d("BillKit node SDK against a live API", () => {
   // ── routes ────────────────────────────────────────────────────────
 
   describe("routes", () => {
+    scenario("routes.ping", "ping names the key's account and mode, and needs no scope", async () => {
+      const pong = await client.ping();
+      expect(pong).toEqual({ object: "ping", tenant_id: tenant.tenantId, mode: "test" });
+
+      // The one route with no scope: a key narrowed to one resource answers.
+      const secret = await mintScopedKey(tenant, ["products:read"]);
+      const scoped = new BillKit({ apiKey: secret, baseUrl: BASE_URL });
+      await expect(scoped.ping()).resolves.toMatchObject({ object: "ping", tenant_id: tenant.tenantId });
+
+      const bogus = new BillKit({ apiKey: "bk_test_0000000000000000000000", baseUrl: BASE_URL });
+      await expect(bogus.ping()).rejects.toBeInstanceOf(AuthenticationError);
+    });
+
     scenario("routes.api_keys", "an API key can be minted, read, listed and revoked", async () => {
       const t = await provisionTenant("api-keys");
       const c = new BillKit({ apiKey: t.apiKey, baseUrl: BASE_URL });
@@ -1266,6 +1279,114 @@ d("BillKit node SDK against a live API", () => {
         expect([...types].sort()).toEqual(["customer.created", "subscription.updated"]);
         expect(ids.has(createdId!)).toBe(true);
         expect(ids.has(updatedId!)).toBe(true);
+      },
+    );
+
+    scenario(
+      "events.stream_live",
+      "a stream with no cursor yields what happens after it starts, and nothing from before",
+      async () => {
+        const t = await provisionTenant("stream-live");
+        const c = new BillKit({ apiKey: t.apiKey, baseUrl: BASE_URL });
+        // Two, so "from now" is tested: seeding from the OLDEST event instead
+        // of the newest would replay the second one.
+        const before = await c.customers.create({ email: `before-${idemKey()}@sdk-it.example.com` });
+        const alsoBefore = await c.customers.create({ email: `before2-${idemKey()}@sdk-it.example.com` });
+
+        const stream = c.events.stream(
+          { type: ["customer.created"] },
+          { signal: AbortSignal.timeout(20_000) },
+        );
+        try {
+          // Starts the stream: the cursor is read, then the connection opens.
+          const first = stream.next();
+          await new Promise((r) => setTimeout(r, 1_500));
+          const after = await c.customers.create({ email: `after-${idemKey()}@sdk-it.example.com` });
+
+          const { value } = await first;
+          expect(value).toBeDefined();
+          expect(value!.object).toBe("event");
+          expect(value!.type).toBe("customer.created");
+          expect((value!.data as { id: string }).id).toBe(after.id);
+          expect((value!.data as { id: string }).id).not.toBe(before.id);
+          expect((value!.data as { id: string }).id).not.toBe(alsoBefore.id);
+          expect("previous_attributes" in value!).toBe(true);
+          expect(value!.previous_attributes).toBeNull();
+        } finally {
+          await stream.return(undefined);
+        }
+      },
+    );
+
+    scenario(
+      "events.stream_resume",
+      "starting_after replays what followed it, in order, under the type filter",
+      async () => {
+        const t = await provisionTenant("stream-resume");
+        const c = new BillKit({ apiKey: t.apiKey, baseUrl: BASE_URL });
+        const first = await c.customers.create({ email: `one-${idemKey()}@sdk-it.example.com` });
+        await c.customers.update(first.id, { name: "Ada" });
+        const second = await c.customers.create({ email: `two-${idemKey()}@sdk-it.example.com` });
+
+        let cursor: string | undefined;
+        for await (const e of c.events.iter({ type: ["customer.created"] })) {
+          if ((e.data as { id?: string }).id === first.id) cursor = e.id;
+        }
+        expect(cursor, "the first customer's customer.created").toBeTruthy();
+
+        const signal = AbortSignal.timeout(20_000);
+        const replayed: Array<[string, string]> = [];
+        for await (const e of c.events.stream({ starting_after: cursor! }, { signal })) {
+          replayed.push([e.type, (e.data as { id: string }).id]);
+          if (replayed.length === 2) break;
+        }
+        expect(replayed).toEqual([
+          ["customer.updated", first.id],
+          ["customer.created", second.id],
+        ]);
+
+        // Filtered: the second customer's creation is skipped, so the next
+        // event after the first update is the second customer's update.
+        const filtered = c.events.stream({ starting_after: cursor!, type: ["customer.updated"] }, { signal });
+        try {
+          const one = await filtered.next();
+          expect([one.value!.type, (one.value!.data as { id: string }).id]).toEqual([
+            "customer.updated",
+            first.id,
+          ]);
+          await c.customers.update(second.id, { name: "Grace" });
+          const two = await filtered.next();
+          expect([two.value!.type, (two.value!.data as { id: string }).id]).toEqual([
+            "customer.updated",
+            second.id,
+          ]);
+        } finally {
+          await filtered.return(undefined);
+        }
+      },
+    );
+
+    scenario(
+      "events.stream_refused",
+      "a refused stream raises on the first iteration instead of reconnecting",
+      async () => {
+        const options = { signal: AbortSignal.timeout(20_000) };
+        const unknownType = await client.events
+          .stream({ type: ["customer.subscription.updated"] }, options)
+          .next()
+          .catch((e: unknown) => e);
+        expect(unknownType).toBeInstanceOf(InvalidRequestError);
+        expect((unknownType as InvalidRequestError).param).toBe("type");
+
+        const unknownCursor = await client.events
+          .stream({ starting_after: "evt_does_not_exist" }, options)
+          .next()
+          .catch((e: unknown) => e);
+        expect(unknownCursor).toBeInstanceOf(InvalidRequestError);
+        expect((unknownCursor as InvalidRequestError).param).toBe("starting_after");
+
+        const bogus = new BillKit({ apiKey: "bk_test_0000000000000000000000", baseUrl: BASE_URL });
+        await expect(bogus.events.stream({}, options).next()).rejects.toBeInstanceOf(AuthenticationError);
       },
     );
   });

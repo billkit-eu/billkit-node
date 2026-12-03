@@ -1,6 +1,6 @@
 {
   "name": "@billkit-eu/sdk",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "Official Node.js SDK for BillKit: a Stripe-Billing-shape multi-tenant SaaS API on Mollie.",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -69,9 +69,9 @@
     "@typescript-eslint/eslint-plugin": "^8.70.1",
     "@typescript-eslint/parser": "^8.70.1",
     "eslint": "^10.11.0",
-    "msw": "^2.15.0",
+    "msw": "^3.0.3",
     "publint": "^0.3.25",
-    "tsup": "^8.3.5",
+    "tsup": "^9.0.0",
     "typescript": "^6.0.3",
     "vitest": "^5.0.1"
   },

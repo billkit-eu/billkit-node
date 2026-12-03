@@ -20,6 +20,7 @@
  *     for await (const customer of client.customers.iter({ limit: 100 })) { ... }
  */
 
+import { DEFAULT_STREAM_TUNING, streamEvents, type StreamTuning } from "./eventStream.js";
 import type {
   ApiKey,
   AuditLog,
@@ -39,6 +40,7 @@ import type {
   ListResponse,
   OneShotPayment,
   Payment,
+  Ping,
   PlanChangePreview,
   Price,
   Product,
@@ -53,10 +55,12 @@ import type {
   TenantPortalBranding,
   TenantProviderCredential,
   TestClock,
+  UnknownWebhookEvent,
   UsageRecord,
   UsageSummary,
   WebhookDelivery,
   WebhookEndpoint,
+  WebhookEvent,
 } from "./generated/models.js";
 import { autoPage } from "./pagination.js";
 import type {
@@ -81,6 +85,7 @@ import type {
   DisputesListParams,
   EmptyParams,
   EventsListParams,
+  EventsStreamParams,
   InvoicesListParams,
   OneShotPaymentsListParams,
   PaymentsListParams,
@@ -506,7 +511,10 @@ export class Customers extends BaseResource {
           "Pass { confirmed: true } as the second argument to confirm it; nothing was sent.",
       );
     }
-    return this.post<T>(p`/v1/customers/${id}/purge`, { confirmed: true }, options);
+    // The params as given, like every other call: a misplaced request
+    // option is refused rather than dropped, and a field a later API adds
+    // reaches the wire.
+    return this.post<T>(p`/v1/customers/${id}/purge`, params, options);
   }
 }
 
@@ -740,7 +748,7 @@ export class Subscriptions extends BaseResource {
   ): Promise<T> {
     return this.post<T>(
       p`/v1/subscriptions/${id}/preview_update`,
-      { target_price_id: params.target_price_id },
+      params,
       options,
     );
   }
@@ -753,7 +761,7 @@ export class Subscriptions extends BaseResource {
   ): Promise<T> {
     return this.post<T>(
       p`/v1/subscriptions/${id}/update`,
-      { target_price_id: params.target_price_id },
+      params,
       options,
     );
   }
@@ -766,7 +774,7 @@ export class Subscriptions extends BaseResource {
   ): Promise<T> {
     return this.post<T>(
       p`/v1/subscriptions/${id}/reauthorize_payment_method`,
-      { return_url: params.return_url },
+      params,
       options,
     );
   }
@@ -1092,6 +1100,86 @@ export class Events extends BaseResource {
     options?: RequestOptions,
   ): AsyncGenerator<T, void, undefined> {
     return this.iterate<T, EventsListParams>("/v1/events", params, options);
+  }
+
+  /**
+   * The account's events as they happen, over one long-lived connection
+   * that reconnects by itself and resumes where it left off.
+   *
+   * ```ts
+   * for await (const event of client.events.stream({ type: ["invoice.paid"] })) {
+   *   if (isKnownEventType(event) && event.type === "invoice.paid") {
+   *     await markPaid(event.data.id);
+   *   }
+   * }
+   * ```
+   *
+   * Each event is exactly the body a webhook delivery of it carries, typed
+   * as {@link verifyWebhookSignature} types it. Left out, `starting_after`
+   * means "from now"; pass the last id you handled to resume without gaps
+   * across restarts of your own process. A resume can send an event again,
+   * so handle them idempotently, keyed on `event.id`, as you would webhooks.
+   *
+   * It runs until you leave the loop or abort `options.signal`. A dropped
+   * connection, a stall (45 seconds without a byte, though the server sends
+   * a keep-alive every 15), a 5xx, a 429 and the server's hourly cut-off
+   * all reconnect, resuming after the last event yielded. What is raised:
+   * any error before the first connection is up (a wrong key, a missing
+   * `events:read` scope, an unknown `type`), any other 4xx later (a 400 on
+   * `starting_after` means that event aged out of the log; reconcile with
+   * `events.list`), and an {@link AuthenticationError} when the server
+   * closes the stream because the key was revoked.
+   *
+   * `options.timeout` bounds connecting, not the stream. Nothing is
+   * retried for you if your handler fails: use a webhook endpoint for
+   * delivery you depend on.
+   */
+  stream(
+    params: EventsStreamParams = {},
+    options?: RequestOptions,
+  ): AsyncGenerator<WebhookEvent | UnknownWebhookEvent, void, undefined> {
+    return this.streamWith(params, options, DEFAULT_STREAM_TUNING);
+  }
+
+  /** {@link stream} with its timing knobs exposed. Internal: the tests' seam. */
+  protected async *streamWith(
+    params: EventsStreamParams,
+    options: RequestOptions | undefined,
+    tuning: StreamTuning,
+  ): AsyncGenerator<WebhookEvent | UnknownWebhookEvent, void, undefined> {
+    const query = checkQuery(params) as EventsStreamParams | undefined;
+    const checked = checkOptions(options);
+    const streamHeaders = {
+      ...checked?.headers,
+      Accept: "text/event-stream",
+      // A proxy that compresses an SSE body buffers it into clumps, which
+      // read as a stalled socket. Ask for it uncompressed.
+      "Accept-Encoding": "identity",
+    };
+    const { logger, policy, loggedUrl } = this.t.streamContext("/v1/events/stream", checked);
+    yield* streamEvents({
+      open: (startingAfter) =>
+        this.t.request<ReadableStream<Uint8Array>>({
+          method: "GET",
+          path: "/v1/events/stream",
+          // Every key the caller passed goes through, as on any other GET,
+          // with the cursor this loop owns in place of theirs.
+          query: { ...query, starting_after: startingAfter },
+          options: { ...checked, headers: streamHeaders },
+          responseType: "stream",
+          streamContentType: "text/event-stream",
+        }),
+      newestEventId: async () => {
+        const page = await this.get<ListResponse<{ id: string }>>("/v1/events", { limit: 1 }, checked);
+        return page.data[0]?.id;
+      },
+      logger,
+      policy,
+      loggedUrl,
+      signal: checked?.signal,
+      startingAfter: query?.starting_after,
+      tuning,
+    });
   }
 }
 
@@ -1490,5 +1578,15 @@ export class ApiKeys extends BaseResource {
     options?: RequestOptions,
   ): AsyncGenerator<T, void, undefined> {
     return this.iterate<T, BaseListParams>("/v1/api_keys", params, options);
+  }
+}
+
+/**
+ * Calls about the connection rather than a resource. Reached through
+ * {@link BillKit.ping}; internal.
+ */
+export class Meta extends BaseResource {
+  ping<T = Ping>(params: EmptyParams = {}, options?: RequestOptions): Promise<T> {
+    return this.getNone<T>("/v1/ping", params, options);
   }
 }

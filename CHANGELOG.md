@@ -10,6 +10,42 @@ so the numbers will diverge after this first release.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-03
+
+### Added
+- Audit-log literals for accounts a platform set up on the merchant's behalf:
+  actor type `partner`, actions `tenant.onboarding_link_created`,
+  `tenant.went_live`, `tenant.mollie_disconnected` and
+  `tenant.mollie_identity_cleared` (generated from the API spec).
+
+- `client.ping()`: which account (`tenant_id`) and mode a key belongs to,
+  over `GET /v1/ping`. Needs no scope, writes nothing.
+- `client.events.stream(params, options)`: the account's events as they
+  happen, over `GET /v1/events/stream`, as an `AsyncGenerator` of the same
+  `WebhookEvent | UnknownWebhookEvent` webhook verification returns. It
+  resumes after the last event it yielded across reconnects (seeding a
+  cursor from the newest event when you pass no `starting_after`, so an early
+  reconnect has no gap), skips an event a resume sends twice, treats 45
+  seconds without a byte as a dead connection, and reconnects through
+  network errors, 5xx, 429 and the server's hourly cut-off. A refusal (an
+  unknown `type`, an unknown or aged-out `starting_after`, a wrong or revoked
+  key) is raised instead. New type: `EventsStreamParams`.
+
+### Changed
+
+- Generated types regenerated against the current public spec: the
+  description of `Subscription.serves_customer`.
+
+### Fixed
+
+- `subscriptions.update`, `subscriptions.previewUpdate`,
+  `subscriptions.reauthorizePaymentMethod` and `customers.purge` built their
+  request body from one named field and dropped the rest of the parameters.
+  An `idempotencyKey` left in the parameters (the 0.x shape) was silently
+  replaced by a generated key instead of being refused with a `TypeError`, so
+  a retry of your own got no replay; a field a later API adds could not be
+  sent. They now send the parameters as given, like every other call.
+
 ## [1.1.1] - 2026-10-19
 
 ### Changed

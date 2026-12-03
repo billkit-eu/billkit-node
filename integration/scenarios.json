@@ -1,6 +1,6 @@
 {
   "$comment": "Machine-readable scenario matrix every SDK integration suite must cover. See SCENARIOS.md for the rationale and for how to add one. Each suite asserts it implements every scenario in ITS OWN family, so adding an entry fails the other SDKs in that family until they catch up. Families: 'server' (node/python/php), 'browser' (js/react), 'framework' (laravel).",
-  "version": 11,
+  "version": 12,
   "families": {
     "server": ["node", "python", "php"],
     "browser": ["js", "react"],
@@ -42,6 +42,7 @@
     { "id": "routes.one_shot_embedded", "family": "server", "group": "routes", "summary": "one_shot_payments.create(ui_mode=\"embedded\") with no payment_method returns a client_secret that starts with the one-shot id followed by _secret_, a null redirect_url, a null payment_method, metadata as an empty object (never null) and ui_mode embedded; a retrieve of the same one-shot carries client_secret null." },
     { "id": "routes.event_types", "family": "server", "group": "routes", "summary": "webhook_endpoints.list_event_types returns the deliverable-event catalogue plus the wildcard, and a type it names is accepted as enabled_events." },
     { "id": "routes.tenant_billing_profile", "family": "server", "group": "routes", "summary": "tenant billing profile, with a LIVE-mode key (a test-mode key may not write this tenant-level setting): set country_code + vat_id + city, read it back, then changing or clearing the stored vat_id is refused (400 parameter_invalid on vat_id, reason vat_id_locked) and writes nothing, while omitting vat_id still lets city change." },
+    { "id": "routes.ping", "family": "server", "group": "routes", "summary": "client ping answers object ping, mode test and the tenant_id of the key's account; a key scoped to one resource still answers it (the one route that needs no scope), and an unknown key maps to the authentication exception." },
 
     { "id": "pagination.has_more", "family": "server", "group": "pagination", "summary": "limit < N yields has_more and an exactly-limit-long page." },
     { "id": "pagination.auto_iter", "family": "server", "group": "pagination", "summary": "Auto-paging iterator yields every row exactly once." },
@@ -75,6 +76,9 @@
     { "id": "webhooks.event_type_constants", "family": "server", "group": "webhooks", "summary": "The SDK's exported event-type constants equal the live API catalogue (GET /v1/webhook_endpoints/event_types, wildcard excluded) in both directions." },
 
     { "id": "events.previous_attributes_nullable", "family": "server", "group": "events", "summary": "events.retrieve on an event with nothing to report (customer.created) carries previous_attributes as an explicit null, and on the subscription.updated a pause emits carries renewal_state with its value before the pause (auto_renew). The key is always present. events.list/iter(type=[customer.created, subscription.updated]) takes a list, sent comma-joined, and returns both events and no other type." },
+    { "id": "events.stream_live", "family": "server", "group": "events", "summary": "events.stream() opened with no cursor yields, as the SDK's typed webhook event, the customer.created of a customer created after the stream started (data.id is that customer, previous_attributes present and null), and NOT the customer.created of one created before it. Leaving the loop closes the stream." },
+    { "id": "events.stream_resume", "family": "server", "group": "events", "summary": "events.stream(starting_after=<an event id from events.list>) replays what was recorded after it, in order, before going live: a customer's customer.updated and then a second customer's customer.created. The same cursor with type=[customer.updated] yields the update and never the second customer.created." },
+    { "id": "events.stream_refused", "family": "server", "group": "events", "summary": "A stream the server refuses is raised on the first iteration, never reconnected into: an unknown type (customer.subscription.updated) and an unknown starting_after id both map to the invalid-request exception naming that param, and an unknown key to the authentication exception." },
 
     { "id": "methods.recurring_vocabulary", "family": "server", "group": "methods", "summary": "Every mandate-MINTING method is accepted as payment_method on checkout create, and three are refused: directdebit, which a price may offer but which can never be a first payment, plus bancontact and banktransfer, which are not recurring methods at all. Pins the SDK's checkout union to the server's RecurringMethod and to the narrower set the service will actually start a checkout with." },
     { "id": "methods.one_shot_vocabulary", "family": "server", "group": "methods", "summary": "Every method a one-off charge may use is accepted as payment_method on one_shot create (and read back as payment_method), including banktransfer, and two are refused: directdebit, which only collects renewals over a mandate another method minted, and the retired giropay. Pins the SDK's wider one-shot union to the server's OneShotMethod." },

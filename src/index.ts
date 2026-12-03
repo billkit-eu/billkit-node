@@ -91,6 +91,7 @@ export type {
   DisputesListParams,
   EmptyParams,
   EventsListParams,
+  EventsStreamParams,
   InvoicesListParams,
   OneShotPaymentMethod,
   OneShotPaymentsListParams,

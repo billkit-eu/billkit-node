@@ -324,3 +324,15 @@ export async function exactOptionalCallers(opts: {
   await client.products.retrieve("prod_1", { expand: undefined });
   await client.refunds.create({ payment_id: "pay_1", amount_cents: undefined });
 }
+
+// The `events.stream` JSDoc example, as written there: narrowing with
+// `isKnownEventType` first is what makes `event.data.id` readable.
+export async function streamDocExample(markPaid: (id: string) => Promise<void>): Promise<void> {
+  for await (const event of client.events.stream({ type: ["invoice.paid"] })) {
+    if (isKnownEventType(event) && event.type === "invoice.paid") {
+      await markPaid(event.data.id);
+    }
+    // @ts-expect-error: without the narrowing, `data` is not readable as an invoice.
+    void event.data.id.toUpperCase();
+  }
+}

@@ -18,6 +18,7 @@ import {
   Disputes,
   Events,
   Invoices,
+  Meta,
   OneShotPayments,
   Payments,
   Prices,
@@ -29,7 +30,9 @@ import {
   TestClocks,
   WebhookEndpoints,
 } from "./resources.js";
-import { Transport, type TransportConfig } from "./transport.js";
+import type { Ping } from "./generated/models.js";
+import type { EmptyParams } from "./params.js";
+import { Transport, type RequestOptions, type TransportConfig } from "./transport.js";
 
 /**
  * Client options, all optional except the key.
@@ -134,6 +137,7 @@ export class BillKit {
   readonly payments: Payments;
   readonly billingPortalSessions: BillingPortalSessions;
   readonly testClocks: TestClocks;
+  readonly #meta: Meta;
 
   constructor(options: BillKitOptions = {}) {
     const checked = checkClientOptions(options);
@@ -161,5 +165,21 @@ export class BillKit {
     this.payments = new Payments(transport);
     this.billingPortalSessions = new BillingPortalSessions(transport);
     this.testClocks = new TestClocks(transport);
+    this.#meta = new Meta(transport);
+  }
+
+  /**
+   * Check that the key works, and see which account and mode it belongs
+   * to. Nothing is written or charged, and no scope is needed, so any key
+   * answers: a cheap start-up check that a deployment holds the key it
+   * should.
+   *
+   * ```ts
+   * const { mode, tenant_id } = await client.ping();
+   * if (mode !== "live") throw new Error("production is running on a test key");
+   * ```
+   */
+  ping<T = Ping>(params: EmptyParams = {}, options?: RequestOptions): Promise<T> {
+    return this.#meta.ping<T>(params, options);
   }
 }

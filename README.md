@@ -104,7 +104,7 @@ The client exposes one accessor per resource family. Each mirrors the verbs from
 | `client.refunds` | `create`, `retrieve`, `list`, `iter` |
 | `client.disputes` | `retrieve`, `list`, `iter` |
 | `client.webhookEndpoints` | `create`, `retrieve`, `update` (stop delivery with `status: "disabled"`), `delete`, `rotateSecret`, `list`, `iter`, `listEventTypes`, `listDeliveries`, `iterDeliveries`, `retrieveDelivery`, `redeliver` |
-| `client.events` | `retrieve`, `list`, `iter` (filter by `type`) |
+| `client.events` | `retrieve`, `list`, `iter` (filter by `type`), `stream` (live; see [Live events](#live-events)) |
 | `client.tenant` | `retrieveCapabilities`, `retrieveBillingProfile`, `setBillingProfile`, `retrievePortalBranding`, `setPortalBranding`, `rotateProviderCredential`, `export` |
 | `client.apiKeys` | `create`, `retrieve`, `revoke`, `list`, `iter` |
 | `client.coupons` | `create`, `retrieve`, `update` (withdraw with `active: false`), `validate`, `list`, `iter` |
@@ -115,6 +115,8 @@ The client exposes one accessor per resource family. Each mirrors the verbs from
 | `client.payments` | `retrieve` (`expand: ["refund_eligibility"]` says whether a refund would succeed now), `retrieveProvider`, `list`, `iter` |
 | `client.billingPortalSessions` | `create`, `revoke` |
 | `client.testClocks` | `create`, `retrieve`, `advance`, `delete`, `list`, `iter` (test mode only) |
+
+And one call on the client itself: `client.ping()` (see [Checking the key](#checking-the-key)).
 
 Signatures follow one rule: the object's id first when there is one, then the call's parameters, then [request options](#request-options) last. Every method has the parameters slot, including the ones the API takes no parameters for yet (`cancel`, `revoke`, `retrieve` on most resources): those type it as `EmptyParams`, which only `{}` fits, so a parameter the API adds later is an additive change rather than a new argument. Pass `{}` to reach the options: `client.subscriptions.cancel(sub.id, {}, { idempotencyKey: "cancel-42" })`. A request option in the parameters slot is refused with a `TypeError` naming the fix. Every id argument must be non-empty: `customers.retrieve("")` rejects with a `TypeError` before any request is made.
 
@@ -461,6 +463,37 @@ const client = new BillKit({
 ```
 
 **Never logged:** your API key or the `Authorization` header; request and response **bodies** (they carry customer PII); the **query string** (list filters carry values like `email=`); only the path is logged. The final failure isn't logged either: it's thrown as a typed `APIError` carrying the status, request id and retry-after, and logging it here too would hand you a duplicate you can't suppress.
+
+## Checking the key
+
+`client.ping()` answers which account and mode a key belongs to. It writes and charges nothing, and needs no scope, so any key can call it: a cheap start-up check that a deployment holds the key it should.
+
+```ts
+const { tenant_id, mode } = await client.ping();
+if (process.env.NODE_ENV === "production" && mode !== "live") {
+  throw new Error("production is configured with a test-mode BillKit key");
+}
+```
+
+## Live events
+
+`client.events.stream()` delivers the account's events as they happen, over one long-lived connection. Each event is byte for byte the body a webhook delivery of it carries, typed as `verifyWebhookSignature` types it, so the same handler serves both.
+
+```ts
+const controller = new AbortController();
+process.once("SIGTERM", () => controller.abort());
+
+for await (const event of client.events.stream(
+  { type: ["invoice.paid", "subscription.updated"] },
+  { signal: controller.signal },
+)) {
+  await handle(event); // key it on event.id: a resume can send an event twice
+}
+```
+
+It reconnects by itself and resumes after the last event it handed you, so a dropped connection, a stall (45 seconds without a byte, though the server sends a keep-alive every 15), a 5xx, a 429 and the server's hourly cut-off cost nothing. Left out, `starting_after` means "from now"; pass the last `event.id` you handled to pick up across restarts of your own process.
+
+What it raises instead of retrying: anything that fails before the first connection is up (a wrong key, a key without `events:read`, an unknown `type`), any other 4xx later (a 400 on `starting_after` means that event has aged out of the event log, so reconcile with `events.list`), and `AuthenticationError` when the server closes the stream because the key was revoked. `timeout` bounds connecting, not the stream. Use a webhook endpoint for delivery you depend on: nothing is retried if your handler fails.
 
 ## Webhook verification
 

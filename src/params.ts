@@ -191,6 +191,23 @@ export interface EventsListParams extends BaseListParams {
   expand?: Array<"customer" | (string & {})> | undefined;
 }
 
+/** `events.stream`. Exactly the route's query: no `limit`, no `expand`. */
+export interface EventsStreamParams {
+  /**
+   * Event types to receive, any of them (`["invoice.paid", "invoice.voided"]`),
+   * sent comma-joined. No wildcards. An unknown type is a `400` on `type`,
+   * raised before the stream opens.
+   */
+  type?: Array<EventType | (string & {})> | undefined;
+  /**
+   * Resume after this event id: every event recorded after it is sent, in
+   * order, before the stream goes live. Any of your event ids works, from
+   * this stream, `events.list` or a webhook. Left out, the stream starts
+   * from now.
+   */
+  starting_after?: string | undefined;
+}
+
 /**
  * `auditLogs.list` / `auditLogs.iter`. All four filters match exactly and
  * combine. `resource_id` alone answers "everything that ever happened to

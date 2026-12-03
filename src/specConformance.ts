@@ -100,6 +100,7 @@ export type ListQueryConformance = Assert<
     Keys<P.CustomerListParams, Req.ListCustomersQuery>,
     Keys<P.DisputesListParams, Req.ListDisputesQuery>,
     Keys<P.EventsListParams, Req.ListEventsQuery>,
+    Keys<P.EventsStreamParams, Req.StreamEventsQuery>,
     Keys<P.InvoicesListParams, Req.ListInvoicesQuery>,
     Keys<P.PaymentsListParams, Req.ListPaymentsQuery>,
     Keys<P.PricesListParams, Req.ListPricesQuery>,
